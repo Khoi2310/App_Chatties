@@ -18,7 +18,7 @@ class Connection;
 class AsioServer {
 public:
     AsioServer(const std::string& host, uint16_t port,
-               const std::string& db_path = "chatties.db");
+               db::Database& db);
     ~AsioServer();
 
     void start();
@@ -32,8 +32,8 @@ private:
     std::unique_ptr<asio::ip::tcp::acceptor> acceptor_;
     std::vector<std::shared_ptr<Connection>> connections_;
 
-    db::Database db_;
-    UserHandler  user_handler_;
+    db::Database& db_;
+    UserHandler   user_handler_;
 
     std::string host_;
     uint16_t port_;

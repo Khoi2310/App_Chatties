@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <deque>
 #include <unordered_set>
 #include <nlohmann/json.hpp>
 
@@ -24,6 +25,7 @@ public:
                db::Database& db,
                UserHandler& user_handler)
         : socket_(std::move(socket))
+        , buffer_(chatties::MAX_MESSAGE_SIZE)
         , connections_(connections)
         , db_(db)
         , user_handler_(user_handler)
@@ -35,10 +37,11 @@ public:
     }
 
     void deliver(const std::string& data) {
-        auto self = shared_from_this();
-        auto msg  = std::make_shared<std::string>(data);
-        asio::async_write(socket_, asio::buffer(*msg),
-            [self, msg](std::error_code, std::size_t) {});
+        bool write_in_progress = !write_queue_.empty();
+        write_queue_.push_back(data);
+        if (!write_in_progress) {
+            do_write();
+        }
     }
 
     bool is_authenticated() const { return state_ == State::Authenticated; }
@@ -249,12 +252,12 @@ private:
                 { {"channel_id", channel_id}, {"messages", msgs} });
     }
 
-    // [M6] Đánh dấu đã đọc channel tới 1 message id.
+    // [M6] Đánh dấu đã đọc channel tới 1 message id (hỗ trợ cả kênh server lẫn DM).
     void handle_channel_read(const nlohmann::json& data) {
         uint32_t channel_id = data.value("channel_id", 0u);
         uint32_t last_id    = data.value("last_read_msg_id", 0u);
-        uint32_t server_id  = db_.channel_server_id(channel_id);
-        if (server_id == 0 || !db_.is_member(user_id_, server_id)) return;
+        uint32_t server_id  = 0;
+        if (!can_access(channel_id, server_id)) return;
         db_.mark_channel_read(user_id_, channel_id, last_id);
     }
 
@@ -518,6 +521,11 @@ private:
         }
         if (content.size() > chatties::MAX_MESSAGE_LENGTH) {
             content = content.substr(0, chatties::MAX_MESSAGE_LENGTH);
+        }
+
+        // Chỉ cho phép reply tới tin nhắn thuộc đúng channel hiện tại.
+        if (reply_to_id != 0 && db_.message_channel(reply_to_id) != channel_id) {
+            reply_to_id = 0;
         }
 
         uint32_t ts = static_cast<uint32_t>(
@@ -842,7 +850,27 @@ private:
         };
     }
 
+    void do_write() {
+        auto self = shared_from_this();
+        asio::async_write(socket_, asio::buffer(write_queue_.front()),
+            [this, self](std::error_code ec, std::size_t) {
+                if (!ec) {
+                    write_queue_.pop_front();
+                    if (!write_queue_.empty()) {
+                        do_write();
+                    }
+                } else {
+                    write_queue_.clear();
+                    on_disconnect();
+                }
+            });
+    }
+
     void on_disconnect() {
+        if (disconnected_) return;
+        disconnected_ = true;
+        std::error_code ec;
+        socket_.close(ec);
         utils::Logger::instance().info("[Connection] Client ngắt kết nối.");
         connections_.erase(
             std::remove_if(connections_.begin(), connections_.end(),
@@ -854,6 +882,8 @@ private:
 
     asio::ip::tcp::socket socket_;
     asio::streambuf buffer_;
+    std::deque<std::string> write_queue_;
+    bool disconnected_ = false;
     std::vector<std::shared_ptr<Connection>>& connections_;
     db::Database& db_;
     UserHandler&  user_handler_;
@@ -869,8 +899,8 @@ private:
 
 // ─── AsioServer ────────────────────────────────────────────────────────────
 AsioServer::AsioServer(const std::string& host, uint16_t port,
-                       const std::string& db_path)
-    : db_(db_path)
+                       db::Database& db)
+    : db_(db)
     , user_handler_(db_)
     , host_(host)
     , port_(port)

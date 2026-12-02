@@ -293,6 +293,7 @@ void ChatClient::uploadCustomEmoji(int serverId, const QString& shortcode,
     QString contentType = "image/png";
     if (suffix == "jpg" || suffix == "jpeg") contentType = "image/jpeg";
     else if (suffix == "gif")                contentType = "image/gif";
+    else if (suffix == "webp")               contentType = "image/webp";
 
     QNetworkRequest req(QUrl("http://127.0.0.1:8081/upload_emoji"));
     req.setHeader(QNetworkRequest::ContentTypeHeader, contentType);

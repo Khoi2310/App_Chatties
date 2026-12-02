@@ -3,9 +3,8 @@
 #include <nlohmann/json.hpp>
 
 // CHỈ DEFINE Ở ĐÂY, không được define ở file nào khác
-#define CPPHTTPLIB_OPENSSL_SUPPORT
-#define CPPHTTPLIB_IMPLEMENTATION
 #define CPPHTTPLIB_OPENSSL_SUPPORT   // bật HTTPS client cho Giphy
+#define CPPHTTPLIB_IMPLEMENTATION
 #include <httplib.h>
 
 #include <filesystem>
@@ -62,6 +61,19 @@ std::string HttpMediaServer::extFromContentType(const std::string& ct) {
     if (ct == "audio/ogg") return ".ogg";
     if (ct == "audio/mp4" || ct == "audio/aac") return ".m4a";
     return "";   // không nhận ra từ content-type
+}
+
+// Parse số nguyên dương an toàn; trả 0 nếu rỗng hoặc không hợp lệ.
+static uint32_t parseUintSafe(const std::string& s) {
+    if (s.empty()) return 0;
+    try {
+        size_t pos = 0;
+        unsigned long val = std::stoul(s, &pos, 10);
+        if (pos != s.size() || val == 0 || val > UINT32_MAX) return 0;
+        return static_cast<uint32_t>(val);
+    } catch (...) {
+        return 0;
+    }
 }
 
 // URL-encode 1 tham số query.
@@ -199,9 +211,9 @@ void HttpMediaServer::setupRoutes() {
         }
 
         // Server (guild) sở hữu emoji này.
-        uint32_t server_id = 0;
-        if (req.has_header("X-Server-Id"))
-            server_id = static_cast<uint32_t>(std::stoul(req.get_header_value("X-Server-Id")));
+        uint32_t server_id = req.has_header("X-Server-Id")
+            ? parseUintSafe(req.get_header_value("X-Server-Id"))
+            : 0;
         if (server_id == 0) {
             res.status = 400;
             res.set_content(nlohmann::json{{"error", "missing X-Server-Id"}}.dump(),
@@ -265,9 +277,9 @@ void HttpMediaServer::setupRoutes() {
                             "application/json");
             return;
         }
-        uint32_t server_id = 0;
-        if (req.has_header("X-Server-Id"))
-            server_id = static_cast<uint32_t>(std::stoul(req.get_header_value("X-Server-Id")));
+        uint32_t server_id = req.has_header("X-Server-Id")
+            ? parseUintSafe(req.get_header_value("X-Server-Id"))
+            : 0;
         if (server_id == 0) {
             res.status = 400;
             res.set_content(nlohmann::json{{"error", "missing X-Server-Id"}}.dump(),
@@ -300,9 +312,9 @@ void HttpMediaServer::setupRoutes() {
                             "application/json");
             return;
         }
-        uint32_t server_id = 0;
-        if (req.has_header("X-Server-Id"))
-            server_id = static_cast<uint32_t>(std::stoul(req.get_header_value("X-Server-Id")));
+        uint32_t server_id = req.has_header("X-Server-Id")
+            ? parseUintSafe(req.get_header_value("X-Server-Id"))
+            : 0;
         if (server_id == 0) {
             res.status = 400;
             res.set_content(nlohmann::json{{"error", "missing X-Server-Id"}}.dump(),

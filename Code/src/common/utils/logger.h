@@ -6,6 +6,7 @@
 #include <iostream>
 #include <sstream>
 #include <chrono>
+#include <mutex>
 
 namespace chatties {
 namespace utils {
@@ -39,7 +40,8 @@ private:
     std::string get_timestamp();
     
     std::ofstream log_file_;
-    LogLevel current_level_;
+    LogLevel current_level_ = LogLevel::INFO;
+    std::mutex mutex_;
 };
 
 } // namespace utils

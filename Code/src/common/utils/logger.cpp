@@ -11,7 +11,11 @@ Logger& Logger::instance() {
 }
 
 void Logger::initialize(const std::string& log_file, LogLevel level) {
+    std::lock_guard<std::mutex> lock(mutex_);
     current_level_ = level;
+    if (log_file_.is_open()) {
+        log_file_.close();
+    }
     log_file_.open(log_file, std::ios::app);
     if (!log_file_.is_open()) {
         std::cerr << "[Logger] Không thể mở file log: " << log_file << "\n";
@@ -19,6 +23,7 @@ void Logger::initialize(const std::string& log_file, LogLevel level) {
 }
 
 void Logger::log(LogLevel level, const std::string& message) {
+    std::lock_guard<std::mutex> lock(mutex_);
     if (level < current_level_) return;
 
     std::string entry = "[" + get_timestamp() + "] "

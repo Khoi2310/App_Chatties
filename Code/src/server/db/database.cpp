@@ -39,6 +39,7 @@ Database::Database(const std::string& path)
     // Thực thi lệnh này để bật chế độ Write-Ahead Logging
     // Cho phép HTTP và TCP đọc/ghi database cùng một lúc mà không bị crash
     db_.exec("PRAGMA journal_mode=WAL;");
+    db_.exec("PRAGMA busy_timeout=5000;");
     run_migrations();
     seed_defaults();
     utils::Logger::instance().info("[Database] Đã mở DB tại " + path);
@@ -625,6 +626,7 @@ uint32_t Database::server_owner(uint32_t server_id) {
 
 void Database::delete_server(uint32_t server_id) {
     std::lock_guard<std::mutex> lock(db_mutex_);
+    SQLite::Transaction txn(db_);
     auto run = [&](const char* sql) {
         SQLite::Statement q(db_, sql);
         q.bind(1, server_id);
@@ -644,11 +646,13 @@ void Database::delete_server(uint32_t server_id) {
     run("DELETE FROM custom_emojis WHERE server_id = ?");
     run("DELETE FROM server_members WHERE server_id = ?");
     run("DELETE FROM servers       WHERE id = ?");
+    txn.commit();
     utils::Logger::instance().info("[Database] Đã xóa server " + std::to_string(server_id));
 }
 
 void Database::delete_channel(uint32_t channel_id) {
     std::lock_guard<std::mutex> lock(db_mutex_);
+    SQLite::Transaction txn(db_);
     auto run = [&](const char* sql) {
         SQLite::Statement q(db_, sql);
         q.bind(1, channel_id);
@@ -661,6 +665,7 @@ void Database::delete_channel(uint32_t channel_id) {
     run("DELETE FROM pins          WHERE channel_id = ?");
     run("DELETE FROM channel_reads WHERE channel_id = ?");
     run("DELETE FROM channels      WHERE id = ?");
+    txn.commit();
     utils::Logger::instance().info("[Database] Đã xóa channel " + std::to_string(channel_id));
 }
 

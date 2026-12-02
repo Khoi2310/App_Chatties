@@ -58,10 +58,11 @@ int main() {
         media_server.start();
         chatties::utils::Logger::instance().info("[Main] HTTP Media Server đang chạy tại cổng 8081");
         
-        // 2. Khởi tạo TCP Chat Server (Cổng 8080)
+        // 2. Khởi tạo TCP Chat Server (Cổng 8080), dùng chung instance Database
         chatties::server::AsioServer server(
             chatties::SERVER_HOST,
-            chatties::SERVER_PORT
+            chatties::SERVER_PORT,
+            db
         );
 
         server.start();
