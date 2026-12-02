@@ -15,6 +15,33 @@ int MessageModel::indexOfMessage(int id) const {
     return -1;
 }
 
+int MessageModel::firstMessageId() const {
+    return items_.isEmpty() ? 0 : items_.first().id;
+}
+
+int MessageModel::lastMessageId() const {
+    return items_.isEmpty() ? 0 : items_.last().id;
+}
+
+QVariantMap MessageModel::getRow(int row) const {
+    QVariantMap m;
+    if (row < 0 || row >= items_.size()) return m;
+    const Item& it = items_.at(row);
+    m["messageId"]     = it.id;
+    m["username"]      = it.username;
+    m["content"]       = it.content;
+    m["timestamp"]     = it.timestamp;
+    m["authorId"]      = it.authorId;
+    m["replyToId"]     = it.replyToId;
+    m["replyUsername"] = it.replyUsername;
+    m["replyExcerpt"]  = it.replyExcerpt;
+    m["edited"]        = (it.editedAt != 0);
+    m["deleted"]       = it.deleted;
+    m["avatarUrl"]     = it.avatarUrl;
+    m["forwardedFrom"] = it.forwardedFrom;
+    return m;
+}
+
 QVariant MessageModel::data(const QModelIndex& index, int role) const {
     if (!index.isValid() || index.row() < 0 || index.row() >= items_.size())
         return {};
@@ -35,6 +62,7 @@ QVariant MessageModel::data(const QModelIndex& index, int role) const {
         case AttachmentsRole:   return it.attachments;
         case AvatarUrlRole:     return it.avatarUrl;
         case ForwardedFromRole: return it.forwardedFrom;
+        case MentionsRole:      return it.mentions;
         default:                return {};
     }
 }
@@ -54,7 +82,8 @@ QHash<int, QByteArray> MessageModel::roleNames() const {
         { ReactionsRole,     "reactions"     },
         { AttachmentsRole,   "attachments"   },
         { AvatarUrlRole,     "avatarUrl"     },
-        { ForwardedFromRole, "forwardedFrom" }
+        { ForwardedFromRole, "forwardedFrom" },
+        { MentionsRole,      "mentions"      }
     };
 }
 
@@ -84,6 +113,14 @@ static QVariantList attachmentsFromJson(const QJsonArray& arr) {
     return list;
 }
 
+static QVariantList mentionsFromJson(const QJsonArray& arr) {
+    QVariantList list;
+    for (const auto& v : arr) {
+        list.append(v.toInt());
+    }
+    return list;
+}
+
 static MessageModel::Item itemFromJson(const QJsonObject& o) {
     MessageModel::Item it;
     it.id            = o.value("id").toInt();
@@ -100,6 +137,7 @@ static MessageModel::Item itemFromJson(const QJsonObject& o) {
     it.attachments   = attachmentsFromJson(o.value("attachments").toArray());
     it.avatarUrl     = o.value("avatar_url").toString();
     it.forwardedFrom = o.value("forwarded_from").toString();
+    it.mentions      = mentionsFromJson(o.value("mentions").toArray());
     return it;
 }
 
@@ -107,21 +145,44 @@ void MessageModel::appendMessage(const QJsonObject& msg) {
     beginInsertRows(QModelIndex(), items_.size(), items_.size());
     items_.push_back(itemFromJson(msg));
     endInsertRows();
+    emit countChanged();
 }
 
 void MessageModel::loadHistory(const QJsonArray& messages) {
     beginResetModel();
     items_.clear();
+    items_.reserve(messages.size());
     for (const auto& v : messages) {
         items_.push_back(itemFromJson(v.toObject()));
     }
     endResetModel();
+    emit countChanged();
+}
+
+void MessageModel::prependHistory(const QJsonArray& messages) {
+    if (messages.isEmpty()) return;
+    QVector<Item> older;
+    older.reserve(messages.size());
+    for (const auto& v : messages) {
+        Item it = itemFromJson(v.toObject());
+        if (indexOfMessage(it.id) < 0) {
+            older.push_back(std::move(it));
+        }
+    }
+    if (older.isEmpty()) return;
+    beginInsertRows(QModelIndex(), 0, older.size() - 1);
+    for (int i = older.size() - 1; i >= 0; --i) {
+        items_.prepend(older[i]);
+    }
+    endInsertRows();
+    emit countChanged();
 }
 
 void MessageModel::clear() {
     beginResetModel();
     items_.clear();
     endResetModel();
+    emit countChanged();
 }
 
 void MessageModel::updateMessage(int id, const QString& content, qint64 editedAt) {
@@ -144,8 +205,6 @@ void MessageModel::markDeleted(int id) {
             emit dataChanged(index(i), index(i),
                              { ContentRole, DeletedRole, AttachmentsRole });
         }
-        // [Fix] Tin nào đang trả lời tới tin vừa bị xóa → cập nhật preview thành [deleted]
-        // để không lộ nội dung đã xóa (khớp với hành vi khi tải lại lịch sử).
         if (items_[i].replyToId == id && items_[i].replyExcerpt != QStringLiteral("[deleted]")) {
             items_[i].replyExcerpt = QStringLiteral("[deleted]");
             emit dataChanged(index(i), index(i), { ReplyExcerptRole });

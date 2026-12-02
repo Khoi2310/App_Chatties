@@ -126,6 +126,7 @@ public:
                              const std::string& bio,
                              const std::string& avatar_url);
     bool update_user_avatar(uint32_t user_id, const std::string& avatar_url);
+    bool update_user_status(uint32_t user_id, const std::string& status);
 
     // true nếu email đã được dùng.
     bool email_exists(const std::string& email);
@@ -141,8 +142,8 @@ public:
                             uint32_t created_at,
                             uint32_t reply_to_id = 0);
 
-    // Lấy `limit` tin nhắn gần nhất của channel, sắp xếp tăng dần theo thời gian.
-    std::vector<MessageRecord> recent_messages(uint32_t channel_id, int limit);
+    // Lấy `limit` tin nhắn gần nhất của channel (hoặc trước `before_id`), sắp xếp tăng dần theo thời gian.
+    std::vector<MessageRecord> recent_messages(uint32_t channel_id, int limit, uint32_t before_id = 0);
 
     // Lấy preview của tin được trả lời; false nếu không tồn tại.
     bool reply_preview(uint32_t message_id,
@@ -168,7 +169,10 @@ public:
     // ─── Server (guild) & Channel ────────────────────────────────
     uint32_t create_server(const std::string& name, uint32_t owner_id);
     uint32_t create_channel(uint32_t server_id, const std::string& name);
+    bool     rename_server(uint32_t server_id, const std::string& name);
+    bool     rename_channel(uint32_t channel_id, const std::string& name);
     void     add_member(uint32_t server_id, uint32_t user_id);
+    void     remove_member(uint32_t server_id, uint32_t user_id);
     bool     is_member(uint32_t user_id, uint32_t server_id);
     bool     server_exists(uint32_t server_id);
 

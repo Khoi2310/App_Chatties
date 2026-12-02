@@ -4,9 +4,11 @@
 #include <QJsonArray>
 #include <QVector>
 #include <QVariantList>
+#include <QVariantMap>
 
 class MessageModel : public QAbstractListModel {
     Q_OBJECT
+    Q_PROPERTY(int count READ rowCount NOTIFY countChanged)
 
 public:
     enum Roles {
@@ -23,7 +25,8 @@ public:
         ReactionsRole,
         AttachmentsRole,
         AvatarUrlRole,
-        ForwardedFromRole
+        ForwardedFromRole,
+        MentionsRole
     };
 
     struct Item {
@@ -41,6 +44,7 @@ public:
         QVariantList attachments;  // [{url, kind, filename, size}]
         QString avatarUrl;
         QString forwardedFrom;     // tên tác giả gốc nếu là tin chuyển tiếp
+        QVariantList mentions;     // [userId, ...]
     };
 
     explicit MessageModel(QObject* parent = nullptr);
@@ -49,12 +53,18 @@ public:
     QVariant data(const QModelIndex& index, int role) const override;
     QHash<int, QByteArray> roleNames() const override;
 
-    // [M7] Chỉ số của tin nhắn theo id (để cuộn tới); -1 nếu không có trong model.
     Q_INVOKABLE int indexOfMessage(int id) const;
+    Q_INVOKABLE int firstMessageId() const;
+    Q_INVOKABLE int lastMessageId() const;
+    Q_INVOKABLE QVariantMap getRow(int row) const;
+
+signals:
+    void countChanged();
 
 public slots:
     void appendMessage(const QJsonObject& msg);
     void loadHistory(const QJsonArray& messages);
+    void prependHistory(const QJsonArray& messages);
     void clear();
     void updateMessage(int id, const QString& content, qint64 editedAt);
     void markDeleted(int id);

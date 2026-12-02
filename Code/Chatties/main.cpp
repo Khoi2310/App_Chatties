@@ -11,27 +11,25 @@
 
 int main(int argc, char* argv[])
 {
-    QApplication::setAttribute(Qt::AA_UseHighDpiPixmaps, true);
-    QApplication::setAttribute(Qt::AA_EnableHighDpiScaling, true);
-
     QApplication app(argc, argv);
 
     app.setWindowIcon(QIcon(":/app_icon.png"));
 
-    // [Auth] Định danh cho QSettings (nhớ đăng nhập).
     QCoreApplication::setOrganizationName("Chatties");
     QCoreApplication::setApplicationName("Chatties");
 
-    // Dùng style Material để có giao diện tối hiện đại.
     QQuickStyle::setStyle("Material");
 
     ChatClient   chatClient;
     MessageModel messageModel;
 
-    // Cập nhật model từ tín hiệu mạng (giữ logic ở C++).
     QObject::connect(&chatClient, &ChatClient::channelHistory,
-                     &messageModel, [&messageModel](int, const QJsonArray& msgs) {
+                     &messageModel, [&messageModel](int, const QJsonArray& msgs, bool) {
                          messageModel.loadHistory(msgs);
+                     });
+    QObject::connect(&chatClient, &ChatClient::olderHistoryReceived,
+                     &messageModel, [&messageModel](int, const QJsonArray& msgs, bool) {
+                         messageModel.prependHistory(msgs);
                      });
     QObject::connect(&chatClient, &ChatClient::messageReceived,
                      &messageModel, &MessageModel::appendMessage);
@@ -53,7 +51,6 @@ int main(int argc, char* argv[])
 
     engine.loadFromModule("Chatties", "Main");
 
-    // [Polish] Khay hệ thống + thông báo desktop khi bị @nhắc lúc cửa sổ không active.
     QQuickWindow* win = engine.rootObjects().isEmpty()
         ? nullptr
         : qobject_cast<QQuickWindow*>(engine.rootObjects().first());
@@ -78,7 +75,7 @@ int main(int argc, char* argv[])
         if (win) { win->show(); win->raise(); win->requestActivate(); }
     });
 
-    chatClient.connectToServer("127.0.0.1", 8080);
+    chatClient.connectToConfiguredServer();
 
     return app.exec();
 }

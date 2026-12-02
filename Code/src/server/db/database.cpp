@@ -329,6 +329,22 @@ bool Database::update_user_avatar(uint32_t user_id, const std::string& avatar_ur
     }
 }
 
+bool Database::update_user_status(uint32_t user_id, const std::string& status) {
+    std::lock_guard<std::mutex> lock(db_mutex_);
+    try {
+        SQLite::Statement q(db_,
+            "UPDATE users SET status = ? WHERE id = ?");
+        q.bind(1, status);
+        q.bind(2, user_id);
+        q.exec();
+        return db_.getChanges() > 0;
+    } catch (const SQLite::Exception& e) {
+        utils::Logger::instance().warning(
+            std::string("[Database] update_user_status thất bại: ") + e.what());
+        return false;
+    }
+}
+
 bool Database::email_exists(const std::string& email) {
     SQLite::Statement q(db_, "SELECT 1 FROM users WHERE email = ?");
     q.bind(1, email);
@@ -454,10 +470,10 @@ void Database::set_forwarded_from(uint32_t message_id, const std::string& name) 
     q.exec();
 }
 
-std::vector<MessageRecord> Database::recent_messages(uint32_t channel_id, int limit) {
+std::vector<MessageRecord> Database::recent_messages(uint32_t channel_id, int limit, uint32_t before_id) {
     std::vector<MessageRecord> result;
 
-    SQLite::Statement q(db_,
+    std::string sql =
         "SELECT m.id, m.channel_id, m.author_id, "
         "       COALESCE(NULLIF(u.display_name,''), u.username), u.avatar_url, "
         "       m.content, m.created_at, "
@@ -470,11 +486,15 @@ std::vector<MessageRecord> Database::recent_messages(uint32_t channel_id, int li
         "JOIN users u ON u.id = m.author_id "
         "LEFT JOIN messages rm ON rm.id = m.reply_to_id "
         "LEFT JOIN users    ru ON ru.id = rm.author_id "
-        "WHERE m.channel_id = ? "
-        "ORDER BY m.id DESC "
-        "LIMIT ?");
-    q.bind(1, channel_id);
-    q.bind(2, limit);
+        "WHERE m.channel_id = ? ";
+    if (before_id > 0) sql += "AND m.id < ? ";
+    sql += "ORDER BY m.id DESC LIMIT ?";
+
+    SQLite::Statement q(db_, sql);
+    int idx = 1;
+    q.bind(idx++, channel_id);
+    if (before_id > 0) q.bind(idx++, before_id);
+    q.bind(idx++, limit);
 
     while (q.executeStep()) {
         MessageRecord rec;
@@ -617,6 +637,24 @@ uint32_t Database::create_channel(uint32_t server_id, const std::string& name) {
     return static_cast<uint32_t>(db_.getLastInsertRowid());
 }
 
+bool Database::rename_server(uint32_t server_id, const std::string& name) {
+    std::lock_guard<std::mutex> lock(db_mutex_);
+    SQLite::Statement q(db_, "UPDATE servers SET name = ? WHERE id = ?");
+    q.bind(1, name);
+    q.bind(2, server_id);
+    q.exec();
+    return db_.getChanges() > 0;
+}
+
+bool Database::rename_channel(uint32_t channel_id, const std::string& name) {
+    std::lock_guard<std::mutex> lock(db_mutex_);
+    SQLite::Statement q(db_, "UPDATE channels SET name = ? WHERE id = ?");
+    q.bind(1, name);
+    q.bind(2, channel_id);
+    q.exec();
+    return db_.getChanges() > 0;
+}
+
 uint32_t Database::server_owner(uint32_t server_id) {
     SQLite::Statement q(db_, "SELECT owner_id FROM servers WHERE id = ?");
     q.bind(1, server_id);
@@ -679,6 +717,15 @@ void Database::add_member(uint32_t server_id, uint32_t user_id) {
     q.exec();
 }
 
+void Database::remove_member(uint32_t server_id, uint32_t user_id) {
+    std::lock_guard<std::mutex> lock(db_mutex_);
+    SQLite::Statement q(db_,
+        "DELETE FROM server_members WHERE server_id = ? AND user_id = ?");
+    q.bind(1, server_id);
+    q.bind(2, user_id);
+    q.exec();
+}
+
 bool Database::is_member(uint32_t user_id, uint32_t server_id) {
     SQLite::Statement q(db_,
         "SELECT 1 FROM server_members WHERE user_id = ? AND server_id = ?");
@@ -706,7 +753,7 @@ std::unordered_set<uint32_t> Database::member_ids(uint32_t server_id) {
 std::vector<UserRecord> Database::members_of(uint32_t server_id) {
     std::vector<UserRecord> out;
     SQLite::Statement q(db_,
-        "SELECT u.id, u.username, u.display_name, u.avatar_url "
+        "SELECT u.id, u.username, u.display_name, u.avatar_url, u.bio, u.status "
         "FROM server_members sm JOIN users u ON u.id = sm.user_id "
         "WHERE sm.server_id = ? ORDER BY u.username COLLATE NOCASE");
     q.bind(1, server_id);
@@ -716,6 +763,8 @@ std::vector<UserRecord> Database::members_of(uint32_t server_id) {
         r.username     = q.getColumn(1).getString();
         r.display_name = q.getColumn(2).isNull() ? std::string() : q.getColumn(2).getString();
         r.avatar_url   = q.getColumn(3).isNull() ? std::string() : q.getColumn(3).getString();
+        r.bio          = q.getColumn(4).isNull() ? std::string() : q.getColumn(4).getString();
+        r.status       = q.getColumn(5).isNull() ? std::string() : q.getColumn(5).getString();
         out.push_back(std::move(r));
     }
     return out;

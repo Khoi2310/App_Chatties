@@ -8,6 +8,7 @@
 #include <cctype>
 #include <chrono>
 #include <deque>
+#include <unordered_map>
 #include <unordered_set>
 #include <nlohmann/json.hpp>
 
@@ -46,6 +47,7 @@ public:
 
     bool is_authenticated() const { return state_ == State::Authenticated; }
     uint32_t user_id() const { return user_id_; }   // [Presence] cho danh sách online
+    const std::string& status() const { return status_; }
     bool is_viewing(uint32_t channel_id) const {
         return state_ == State::Authenticated && current_channel_id_ == channel_id;
     }
@@ -156,6 +158,12 @@ private:
                 else if (op == "members.list")    handle_members_list(data);
                 else if (op == "message.forward") handle_message_forward(data);
                 else if (op == "presence.list")   handle_presence_list(data);
+                else if (op == "typing.start")    handle_typing_start(data);
+                else if (op == "status.update")   handle_status_update(data);
+                else if (op == "channel.history_more") handle_channel_history_more(data);
+                else if (op == "server.leave")    handle_server_leave(data);
+                else if (op == "server.rename")   handle_server_rename(data);
+                else if (op == "channel.rename")  handle_channel_rename(data);
             }
         } catch (const std::exception& e) {
             utils::Logger::instance().warning(
@@ -193,6 +201,7 @@ private:
         display_name_ = rec.display_name;
         avatar_url_   = rec.avatar_url;
         bio_          = rec.bio;
+        status_       = rec.status.empty() ? "online" : rec.status;
 
         // Đảm bảo user luôn thuộc server mặc định (kể cả tài khoản cũ
         // được tạo trước khi có tính năng server/channel).
@@ -203,7 +212,8 @@ private:
             {"username",     rec.username},
             {"display_name", rec.display_name},
             {"avatar_url",   rec.avatar_url},
-            {"bio",          rec.bio}
+            {"bio",          rec.bio},
+            {"status",       status_}
         });
         send_ready();
     }
@@ -244,12 +254,65 @@ private:
         }
         current_channel_id_ = channel_id;
 
+        auto fetched = db_.recent_messages(channel_id, 51);
+        bool has_more = fetched.size() > 50;
+        if (has_more) fetched.erase(fetched.begin());
+
         nlohmann::json msgs = nlohmann::json::array();
-        for (const auto& m : db_.recent_messages(channel_id, 50)) {
+        for (const auto& m : fetched) {
             msgs.push_back(message_to_json(m));
         }
         send_op("channel.history",
-                { {"channel_id", channel_id}, {"messages", msgs} });
+                { {"channel_id", channel_id}, {"messages", msgs}, {"has_more", has_more} });
+    }
+
+    // Nạp thêm lịch sử cũ hơn trước before_id.
+    void handle_channel_history_more(const nlohmann::json& data) {
+        uint32_t channel_id = data.value("channel_id", 0u);
+        uint32_t before_id  = data.value("before_id", 0u);
+        uint32_t server_id  = 0;
+        if (before_id == 0 || !can_access(channel_id, server_id)) return;
+
+        auto fetched = db_.recent_messages(channel_id, 51, before_id);
+        bool has_more = fetched.size() > 50;
+        if (has_more) fetched.erase(fetched.begin());
+
+        nlohmann::json msgs = nlohmann::json::array();
+        for (const auto& m : fetched) {
+            msgs.push_back(message_to_json(m));
+        }
+        send_op("channel.history_more",
+                { {"channel_id", channel_id}, {"messages", msgs}, {"has_more", has_more} });
+    }
+
+    // [Typing] Báo người dùng đang gõ cho các client khác đang xem cùng channel.
+    void handle_typing_start(const nlohmann::json& data) {
+        uint32_t channel_id = data.value("channel_id", 0u);
+        uint32_t server_id  = 0;
+        if (channel_id == 0 || !can_access(channel_id, server_id)) return;
+        nlohmann::json env;
+        env["op"] = "typing.start";
+        env["data"] = {
+            {"channel_id", channel_id},
+            {"user_id",    user_id_},
+            {"username",   display_name_.empty() ? username_ : display_name_}
+        };
+        std::string payload = env.dump(-1, ' ', false,
+                                       nlohmann::json::error_handler_t::replace) + "\n";
+        for (auto& conn : connections_) {
+            if (conn.get() != this && conn->is_viewing(channel_id))
+                conn->deliver(payload);
+        }
+    }
+
+    // [Presence] Cập nhật trạng thái: online | idle | dnd | invisible
+    void handle_status_update(const nlohmann::json& data) {
+        std::string st = data.value("status", std::string("online"));
+        if (st != "online" && st != "idle" && st != "dnd" && st != "invisible")
+            st = "online";
+        status_ = st;
+        db_.update_user_status(user_id_, st);
+        send_op("status.ok", { {"status", status_} });
     }
 
     // [M6] Đánh dấu đã đọc channel tới 1 message id (hỗ trợ cả kênh server lẫn DM).
@@ -416,21 +479,28 @@ private:
     void handle_presence_list(const nlohmann::json& data) {
         uint32_t server_id = data.value("server_id", 0u);
         if (!db_.is_member(user_id_, server_id)) return;
-        // Tập user_id đang có kết nối đã xác thực.
-        std::unordered_set<uint32_t> online;
-        for (auto& c : connections_)
-            if (c->is_authenticated()) online.insert(c->user_id());
+        // Tập user_id đang có kết nối đã xác thực (bỏ qua trạng thái invisible).
+        std::unordered_map<uint32_t, std::string> online;
+        for (auto& c : connections_) {
+            if (c->is_authenticated() && c->status() != "invisible") {
+                online[c->user_id()] = c->status().empty() ? "online" : c->status();
+            }
+        }
         nlohmann::json arr = nlohmann::json::array();
-        for (const auto& m : db_.members_of(server_id))
-            if (online.count(m.id))
+        for (const auto& m : db_.members_of(server_id)) {
+            auto it = online.find(m.id);
+            if (it != online.end()) {
                 arr.push_back({
                     {"user_id", m.id}, {"username", m.username},
-                    {"display_name", m.display_name}, {"avatar_url", m.avatar_url}
+                    {"display_name", m.display_name}, {"avatar_url", m.avatar_url},
+                    {"bio", m.bio}, {"status", it->second}
                 });
+            }
+        }
         send_op("presence.list", { {"server_id", server_id}, {"members", arr} });
     }
 
-    // [Polish] Danh sách thành viên server (cho @-autocomplete).
+    // [Polish] Danh sách thành viên server (cho @-autocomplete + danh sách offline).
     void handle_members_list(const nlohmann::json& data) {
         uint32_t server_id = data.value("server_id", 0u);
         if (!db_.is_member(user_id_, server_id)) return;
@@ -438,7 +508,8 @@ private:
         for (const auto& m : db_.members_of(server_id))
             arr.push_back({
                 {"user_id", m.id}, {"username", m.username},
-                {"display_name", m.display_name}, {"avatar_url", m.avatar_url}
+                {"display_name", m.display_name}, {"avatar_url", m.avatar_url},
+                {"bio", m.bio}, {"status", m.status}
             });
         send_op("members.list", { {"server_id", server_id}, {"members", arr} });
     }
@@ -740,7 +811,8 @@ private:
             {"username", profile->username},
             {"display_name", profile->display_name},
             {"avatar_url", profile->avatar_url},
-            {"bio", profile->bio}
+            {"bio", profile->bio},
+            {"status", profile->status}
         });
     }
 
@@ -811,6 +883,59 @@ private:
         for (auto& conn : connections_) conn->refresh_ready_if_user_in(members);
     }
 
+    // Rời server (dành cho thành viên không phải chủ server).
+    void handle_server_leave(const nlohmann::json& data) {
+        uint32_t server_id = data.value("server_id", 0u);
+        if (server_id == 0) return;
+        if (server_id == db_.default_server_id()) {
+            send_error("Cannot leave the default Chatties server.");
+            return;
+        }
+        if (db_.server_owner(server_id) == user_id_) {
+            send_error("Server owner cannot leave — delete the server instead.");
+            return;
+        }
+        db_.remove_member(server_id, user_id_);
+        send_ready();
+    }
+
+    // Đổi tên server — chỉ chủ sở hữu.
+    void handle_server_rename(const nlohmann::json& data) {
+        uint32_t server_id = data.value("server_id", 0u);
+        std::string name   = data.value("name", std::string());
+        if (server_id == 0 || name.empty() || name.size() > chatties::MAX_SERVER_NAME_LENGTH) {
+            send_error("Invalid server name.");
+            return;
+        }
+        if (db_.server_owner(server_id) != user_id_) {
+            send_error("Only the server owner can rename it.");
+            return;
+        }
+        if (db_.rename_server(server_id, name)) {
+            auto members = db_.member_ids(server_id);
+            for (auto& conn : connections_) conn->refresh_ready_if_user_in(members);
+        }
+    }
+
+    // Đổi tên channel — chỉ chủ sở hữu server.
+    void handle_channel_rename(const nlohmann::json& data) {
+        uint32_t channel_id = data.value("channel_id", 0u);
+        std::string name    = data.value("name", std::string());
+        if (channel_id == 0 || name.empty() || name.size() > chatties::MAX_CHANNEL_NAME_LENGTH) {
+            send_error("Invalid channel name.");
+            return;
+        }
+        uint32_t server_id = db_.channel_server_id(channel_id);
+        if (server_id == 0 || db_.server_owner(server_id) != user_id_) {
+            send_error("Only the server owner can rename channels.");
+            return;
+        }
+        if (db_.rename_channel(channel_id, name)) {
+            auto members = db_.member_ids(server_id);
+            for (auto& conn : connections_) conn->refresh_ready_if_user_in(members);
+        }
+    }
+
     static nlohmann::json reactions_to_json(const std::vector<db::ReactionCount>& rs) {
         nlohmann::json arr = nlohmann::json::array();
         for (const auto& r : rs) {
@@ -869,7 +994,7 @@ private:
     void on_disconnect() {
         if (disconnected_) return;
         disconnected_ = true;
-        std::error_code ec;
+        boost::system::error_code ec;
         socket_.close(ec);
         utils::Logger::instance().info("[Connection] Client ngắt kết nối.");
         connections_.erase(
@@ -895,6 +1020,7 @@ private:
     std::string display_name_;
     std::string avatar_url_;
     std::string bio_;
+    std::string status_ = "online";
 };
 
 // ─── AsioServer ────────────────────────────────────────────────────────────
